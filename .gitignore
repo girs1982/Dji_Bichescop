@@ -1,0 +1,8 @@
+/native/droneid_rx
+/native/test_rx
+/native/test_dsp
+*.csv
+*.run
+.env*
+*.cs8
+*.iq

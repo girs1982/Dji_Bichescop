@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8">
+<style>html,body,#map{height:100%;margin:0;background:#e8eef4;font:16px sans-serif}#note{position:absolute;left:15%;top:40%;color:#335} </style>
+<div id="map"><span id="note">Загрузка Яндекс Карт…</span></div>
+<script>
+const tx = TX_MODE;
+let map, pin, current;
+function report(p) { document.title = JSON.stringify(p); }
+function locate(p) {
+  current=p;
+  if (!map) return;
+  if (!pin) {
+    const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="${tx?'#c34416':'#006e81'}" stroke="white" stroke-width="2"/><g stroke="white" stroke-width="2" fill="none"><path d="M14 14L34 34M34 14L14 34"/><circle cx="14" cy="14" r="5"/><circle cx="34" cy="14" r="5"/><circle cx="14" cy="34" r="5"/><circle cx="34" cy="34" r="5"/></g><rect x="19" y="17" width="10" height="14" rx="4" fill="white"/></svg>`;
+    pin=new ymaps.Placemark(p, {}, {draggable:tx,iconLayout:'default#image',iconImageHref:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(icon),iconImageSize:[48,48],iconImageOffset:[-24,-24]});
+    map.geoObjects.add(pin);
+    if (tx) pin.events.add('dragend',()=>report(pin.geometry.getCoordinates()));
+  }
+  pin.geometry.setCoordinates(p);
+  map.setCenter(p,Math.max(map.getZoom(),13));
+}
+function fail(){if(!map) document.getElementById('map').textContent='Яндекс Карты недоступны. Проверьте сеть и ключ JS API.';}
+setTimeout(fail,15000);
+function init(){ymaps.ready(()=>{
+  const el=document.getElementById('map');el.textContent='';
+  map=new ymaps.Map(el,{center:[55.7558,37.6173],zoom:10,controls:['zoomControl','typeSelector','fullscreenControl']});
+  if(tx) map.events.add('click',e=>report(e.get('coords')));
+  if(current) locate(current);
+  document.title='ready';
+});}
+</script>
+<script async src="https://api-maps.yandex.ru/2.1/?lang=ru_RU&apikey=MAP_KEY" onload="init()" onerror="fail()"></script>
