@@ -10,6 +10,8 @@
 #include <time.h>
 #include "../native/droneid.h"
 
+int tx_duration_ok(long seconds);
+int tx_timed_out(long seconds, double elapsed);
 #define RATE 15360000
 #define FREQ 2414500000LL
 #define RX_COUNT 131072
@@ -54,8 +56,8 @@ int main(int argc,char **argv){
     if(argc!=3&&argc!=6)return 2;
     int tx=!strcmp(argv[1],"tx");
     if(tx?argc!=6:argc!=3||strcmp(argv[1],"rx"))return 2;
-    int seconds=tx?number(argv[3],1,30):0,atten=tx?number(argv[4],0,89):0;
-    if(seconds<0||atten<0)return 2;
+    int seconds=tx?number(argv[3],0,9999999):0,atten=tx?number(argv[4],0,89):0;
+    if(!tx_duration_ok(seconds)||atten<0)return 2;
     static int8_t burst[2*TX_COUNT];
     if(tx){
         FILE *f=fopen(argv[5],"rb");
@@ -109,15 +111,16 @@ int main(int argc,char **argv){
             fputs("Pluto: I/Q order mismatch\n",stderr);goto done;
         }
         if(tx){
-            if(now()-start>=seconds)break;
+            if(tx_timed_out(seconds,now()-start))break;
             pluto_pack((int16_t *)p,burst,TX_COUNT);
             if(!armed){CHECK(iio_channel_attr_write_bool(lo,"powerdown",false));armed=1;}
             if(stopped)break;
             double next=now()+.5;
             int sent=iio_buffer_push(buf);CHECK(sent);
             if(sent!=4*TX_COUNT){fputs("Pluto: short push\n",stderr);goto done;}
-            printf("Pluto TEST TX | %.1f / %d s | -%d dB\n",now()-start,seconds,atten);
-            while(!stopped&&now()<next&&now()-start<seconds)nanosleep(&(struct timespec){0,10000000},NULL);
+            if(seconds)printf("Pluto TEST TX | %.1f / %d s | -%d dB\n",now()-start,seconds,atten);
+            else printf("Pluto TEST TX | %.1f / inf | -%d dB\n",now()-start,atten);
+            while(!stopped&&now()<next&&!tx_timed_out(seconds,now()-start))nanosleep(&(struct timespec){0,10000000},NULL);
         }else{
             if(pluto_decode(d,(int16_t *)p,RX_COUNT)<0){fputs("Pluto: decoder error\n",stderr);goto done;}
             samples+=RX_COUNT;

@@ -13,7 +13,7 @@
 int generate(FILE *out,unsigned model,int lat,int lon);
 
 static GtkWidget *win,*panel[3],*maps[2],*status,*log_label,*stop[2];
-static GtkWidget *lat,*lon,*gain,*duration,*model,*lna,*vga,*scan;
+static GtkWidget *lat,*lon,*gain,*duration,*forever,*model,*lna,*vga,*scan;
 static GtkWidget *radio_bar,*radio,*uri,*atten,*pluto_gain,*hack_gain,*hack_rx,*pluto_rx;
 static gboolean is_pluto(void){return gtk_combo_box_get_active(GTK_COMBO_BOX(radio))==1;}
 static void radio_changed(void){
@@ -166,6 +166,10 @@ static void receive(void){
     if(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(scan)))args[7]=NULL;
     launch(args,FALSE);
 }
+int tx_duration_ok(long seconds);
+static void duration_mode(void){
+    gtk_widget_set_sensitive(duration,!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(forever)));
+}
 static void transmit(void){
     if(pid)return;
     double x=VALUE(lat),y=VALUE(lon);
@@ -173,9 +177,13 @@ static void transmit(void){
     if(!ix&&!iy){TEXT(status,"Задайте ненулевые координаты");return;}
     const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(model));
     if(!id)return;
-    int sec=INTVAL(duration),db=is_pluto()?-INTVAL(atten):INTVAL(gain);
+    int infinite=gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(forever));
+    int sec=infinite?0:INTVAL(duration),db=is_pluto()?-INTVAL(atten):INTVAL(gain);
+    if(!tx_duration_ok(sec)){TEXT(status,"Недопустимая длительность");return;}
+    char how[32];
+    if(sec)snprintf(how,sizeof how,"%d с",sec);else snprintf(how,sizeof how,"%s","бесконечно");
     GtkWidget *dialog=gtk_message_dialog_new(GTK_WINDOW(win),GTK_DIALOG_MODAL,GTK_MESSAGE_WARNING,GTK_BUTTONS_OK_CANCEL,
-        "Экранированный бокс закрыт?\nTEST • %s • %.6f, %.6f • %d дБ • %d с",json_object_get_string_member(models,id),x,y,db,sec);
+        "Экранированный бокс закрыт?\nTEST • %s • %.6f, %.6f • %d дБ • %s",json_object_get_string_member(models,id),x,y,db,how);
     gtk_dialog_set_default_response(GTK_DIALOG(dialog),GTK_RESPONSE_CANCEL);
     int response=gtk_dialog_run(GTK_DIALOG(dialog));gtk_widget_destroy(dialog);
     if(response!=GTK_RESPONSE_OK)return;
@@ -190,6 +198,11 @@ static void transmit(void){
     if(is_pluto()){
         snprintf(power,sizeof(power),"%d",-db);
         char *args[]={"./pluto","tx",(char *)gtk_entry_get_text(GTK_ENTRY(uri)),seconds,power,iq_path,NULL};
+        launch(args,TRUE);return;
+    }
+    if(!sec){
+        char *args[]={"hackrf_transfer","-t",iq_path,"-R","-s","15360000",
+            "-b","12000000","-f","2414500000","-x",power,"-a","0","-p","0",NULL};
         launch(args,TRUE);return;
     }
     char *args[]={"timeout","-s","INT","-k","2",seconds,"hackrf_transfer","-t",iq_path,"-R","-s","15360000",
@@ -273,7 +286,10 @@ int main(int argc,char **argv){
     hack_gain=add(b,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
     pluto_gain=add(b,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
     gain=spin(hack_gain,"TX, дБ",0,47,1,0);atten=spin(pluto_gain,"Ослабление, дБ",0,89,1,60);
-    duration=spin(b,"Секунды",1,30,1,10);
+    forever=add(b,gtk_check_button_new_with_label("Бесконечно"),0);
+    g_signal_connect(forever,"toggled",G_CALLBACK(duration_mode),NULL);
+    duration=spin(b,"Секунды",1,9999999,1,10);
+    gtk_entry_set_width_chars(GTK_ENTRY(duration),8);
     button(b,"Передать TEST",G_CALLBACK(transmit));stop[1]=button(line,"Стоп",G_CALLBACK(halt));
     b=panel[2]=bar(send);lat=spin(b,"Широта",-90,90,.000001,55.7558);lon=spin(b,"Долгота",-180,180,.000001,37.6173);
     add(b,gtk_label_new("Клик по карте или перетаскивание дрона"),0);

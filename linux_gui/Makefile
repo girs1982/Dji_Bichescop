@@ -4,13 +4,15 @@ CFLAGS += -O2 -Wall -Wextra -std=c11
 all: droneid pluto
 	$(MAKE) -C ../native all
 
-droneid: app.c generate.c
+droneid: app.c generate.c tx_time.c
 	$(CC) $(CFLAGS) $^ -o $@ $(shell pkg-config --cflags --libs $(PKGS)) -lfftw3f -lm
 
-pluto: pluto.c ../native/dsp.c ../native/droneid.h
-	$(CC) $(CFLAGS) pluto.c ../native/dsp.c -o $@ -lad9361 -liio -lfftw3f -lm
+pluto: pluto.c tx_time.c ../native/dsp.c ../native/droneid.h
+	$(CC) $(CFLAGS) pluto.c tx_time.c ../native/dsp.c -o $@ -lad9361 -liio -lfftw3f -lm
 
 test: all
+	$(CC) $(CFLAGS) test_tx_time.c tx_time.c -o test_tx_time
+	./test_tx_time
 	$(CC) $(CFLAGS) test_gui.c generate.c -o test_gui -lfftw3f -lm
 	$(CC) $(CFLAGS) -DPLUTO_TEST test_pluto.c pluto.c ../native/dsp.c -o test_pluto -lfftw3f -lm
 	./test_gui | ./test_pluto
