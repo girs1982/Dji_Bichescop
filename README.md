@@ -29,4 +29,6 @@ make deps && make install
 `native/` — декодер и CLI, `linux_gui/` — интерфейс, карта, генератор и клиент Pluto. [Подробности](linux_gui/README.md). Файл `linux_gui/install.sh` — заголовок отдельного архивного установщика, не запускайте его вместо `make install`.
 
 Проект основан на [RUB-SysSec/DroneSecurity](https://github.com/RUB-SysSec/DroneSecurity/tree/9ff819843bee48fb140a0704ec78aff757896dea), оттуда же взяты две контрольные записи. [Лицензия AGPL-3.0](LICENSE).
+
+
 Прошивка в портапак для избранных [GanstaGame](https://t.me/CODE_GANSTA/220)
