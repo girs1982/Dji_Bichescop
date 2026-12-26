@@ -20,7 +20,7 @@ struct droneid_decoder {
     fftwf_plan fft,small,welch;
     unsigned char gold[7200];
     /* ponytail: last 32 payloads, at most 1s; increase if overlap spans more. */
-    struct { unsigned char payload[91]; uint64_t frequency,expires; } recent[32];
+    struct { unsigned char payload[112]; uint64_t frequency,expires; } recent[32];
     uint64_t samples;
     unsigned recent_count,recent_next;
 };
@@ -66,11 +66,42 @@ static void strjson(const unsigned char *p,size_t n) {
         else if(p[i]<32||p[i]>=127)printf("\\u%04x",p[i]);else putchar(p[i]);
     }putchar('"');
 }
+static void frame_hex(const unsigned char *p,size_t n){
+    printf(",\"frame_hex\":\"");
+    for(size_t i=0;i<n;i++)printf("%02x",p[i]);
+    putchar('"');
+}
+int empty_frame(const float complex *,size_t,size_t,unsigned char *);
+static int emit_empty(droneid_decoder *d,const unsigned char *p) {
+    for(unsigned i=0;i<d->recent_count;i++)
+        if(d->recent[i].expires>d->samples && d->recent[i].frequency==d->frequency && !memcmp(d->recent[i].payload,p,112))return 0;
+    memcpy(d->recent[d->recent_next].payload,p,112);
+    d->recent[d->recent_next].frequency=d->frequency;
+    d->recent[d->recent_next].expires=d->samples+(uint64_t)d->rate;
+    d->recent_next=(d->recent_next+1)%32;
+    if(d->recent_count<32)d->recent_count++;
+    printf("{\"frequency\":%llu,\"version\":%u,\"sequence_number\":%u,\"state_info\":%u,\"device_type\":%u,\"serial_number\":",
+           (unsigned long long)d->frequency,p[2],u16(p+3),u16(p+5),p[67]);
+    strjson(p+7,16);
+    if(!memcmp(p+7,(unsigned char[103]){0},103))printf(",\"note\":\"1001\"");
+    printf(",\"pkt_len\":%u,\"unk\":%u,\"crc16\":\"%04x\",\"crc24a\":\"%02x%02x%02x\"",
+           p[0],p[1],u16(p+110),p[173],p[174],p[175]);
+    /* V3: show offsets, not unverified V2 telemetry or map positions. */
+    for(int i=23;i<=27;i+=4)printf(",\"raw_i32_%d\":%d",i,(int32_t)u32(p+i));
+    for(int i=31;i<=41;i+=2)printf(",\"raw_i16_%d\":%d",i,i16(p+i));
+    printf(",\"raw_u64_43\":\"%llu\"",(unsigned long long)(u32(p+43)|(uint64_t)u32(p+47)<<32));
+    for(int i=51;i<=63;i+=4)printf(",\"raw_i32_%d\":%d",i,(int32_t)u32(p+i));
+    frame_hex(p,176);
+    puts(",\"coordinates_valid\":false,\"crc_valid\":true}");
+    d->stats.packets++;
+    return 1;
+}
 static void output(droneid_decoder *d,const unsigned char *p) {
     printf("{\"frequency\":%llu,\"pkt_len\":%u,\"unk\":%u,\"version\":%u,\"sequence_number\":%u,\"state_info\":%u,\"serial_number\":",(unsigned long long)d->frequency,p[0],p[1],p[2],u16(p+3),u16(p+5));
     strjson(p+7,16);
     printf(",\"longitude\":%.8f,\"latitude\":%.8f,\"altitude\":%.2f,\"height\":%.2f,\"v_north\":%d,\"v_east\":%d,\"v_up\":%d,\"d_1_angle\":%d,\"gps_time\":%llu,\"app_lat\":%.8f,\"app_lon\":%.8f,\"longitude_home\":%.8f,\"latitude_home\":%.8f,\"device_type\":%u,\"uuid_len\":%u,\"uuid\":",coord(p+23),coord(p+27),i16(p+31)/3.281,i16(p+33)/3.281,i16(p+35),i16(p+37),i16(p+39),i16(p+41),(unsigned long long)(u32(p+43)|(uint64_t)u32(p+47)<<32),coord(p+51),coord(p+55),coord(p+59),coord(p+63),p[67],p[68]);
-    strjson(p+69,20);printf(",\"crc-packet\":\"%04x\",\"crc-calculated\":\"%04x\",\"crc_valid\":true}\n",u16(p+89),u16(p+89));
+    strjson(p+69,20);frame_hex(p,91);
+    printf(",\"crc-packet\":\"%04x\",\"crc-calculated\":\"%04x\",\"crc_valid\":true}\n",u16(p+89),u16(p+89));
 }
 /* 0: bad CRC, 1: emitted, 2: valid duplicate (stop CFO search). */
 static int extract(droneid_decoder *d,float complex sy[9][601]) {
@@ -255,7 +286,8 @@ static int centered(droneid_decoder *d,const float complex *x,size_t n){
             float complex y[10392];
             for(size_t k=start;k<end;k++)y[k-start]=x[k]-dc;
             d->stats.candidates++;
-            int r=droneid_decode_packet(d,y,end-start);
+            unsigned char frame[176];
+            int r=empty_frame(x,n,i,frame)?emit_empty(d,frame):droneid_decode_packet(d,y,end-start);
             if(r<0)return -1;
             valid+=r;
             skip=i+(r?9850:900);

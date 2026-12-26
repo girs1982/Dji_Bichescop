@@ -14,6 +14,7 @@ int tx_duration_ok(long seconds);
 int tx_timed_out(long seconds, double elapsed);
 #define RATE 15360000
 #define FREQ 2414500000LL
+static long long rx_freq=FREQ;
 #define RX_COUNT 131072
 #define TX_COUNT 32768
 
@@ -22,7 +23,7 @@ int pluto_decode(droneid_decoder *d,const int16_t *iq,size_t n){
     if(n>RX_COUNT)return -1;
     for(size_t i=0;i<n;i++)x[i]=(iq[2*i]+I*iq[2*i+1])/2048.f;
     // USB may skip time between refills. Never join discontinuous samples.
-    return droneid_process(d,x,n,FREQ);
+    return droneid_process(d,x,n,rx_freq);
 }
 void pluto_pack(int16_t *dst,const int8_t *src,size_t n){
     for(size_t i=0;i<2*n;i++)dst[i]=(int16_t)src[i]*256;
@@ -53,9 +54,13 @@ static int number(const char *s,int min,int max){
 }
 #define CHECK(call) do{int rc=(call);if(rc<0){fprintf(stderr,"Pluto: %s: %s\n",#call,strerror(-rc));goto done;}}while(0)
 int main(int argc,char **argv){
-    if(argc!=3&&argc!=6)return 2;
+    if(argc!=3&&argc!=4&&argc!=6)return 2;
     int tx=!strcmp(argv[1],"tx");
-    if(tx?argc!=6:argc!=3||strcmp(argv[1],"rx"))return 2;
+    if(tx?argc!=6:argc>4||strcmp(argv[1],"rx"))return 2;
+    if(argc==4){
+        if(!strcmp(argv[3],"2444500000"))rx_freq=2444500000LL;
+        else if(strcmp(argv[3],"2414500000"))return 2;
+    }
     int seconds=tx?number(argv[3],0,9999999):0,atten=tx?number(argv[4],0,89):0;
     if(!tx_duration_ok(seconds)||atten<0)return 2;
     static int8_t burst[2*TX_COUNT];
@@ -88,7 +93,7 @@ int main(int argc,char **argv){
     CHECK(iio_channel_attr_write(rf,"rf_port_select",tx?"A":"A_BALANCED"));
     CHECK(ad9361_set_bb_rate(phy,RATE));
     CHECK(iio_channel_attr_write_longlong(rf,"rf_bandwidth",12000000));
-    CHECK(iio_channel_attr_write_longlong(lo,"frequency",FREQ));
+    CHECK(iio_channel_attr_write_longlong(lo,"frequency",tx?FREQ:rx_freq));
     long long rate;
     CHECK(iio_channel_attr_read_longlong(rf,"sampling_frequency",&rate));
     if(rate!=RATE){fprintf(stderr,"Pluto: unexpected rate %lld\n",rate);goto done;}

@@ -13,7 +13,7 @@
 int generate(FILE *out,unsigned model,int lat,int lon);
 
 static GtkWidget *win,*panel[3],*maps[2],*status,*log_label,*stop[2];
-static GtkWidget *lat,*lon,*gain,*duration,*forever,*model,*lna,*vga,*scan;
+static GtkWidget *lat,*lon,*gain,*duration,*forever,*model,*lna,*vga,*scan,*rx_freq;
 static GtkWidget *radio_bar,*radio,*uri,*atten,*pluto_gain,*hack_gain,*hack_rx,*pluto_rx;
 static gboolean is_pluto(void){return gtk_combo_box_get_active(GTK_COMBO_BOX(radio))==1;}
 static void radio_changed(void){
@@ -56,33 +56,75 @@ static void title_changed(WebKitWebView *view,GParamSpec *spec,gpointer data){
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(lon),y);
     setting=FALSE;move_pin();
 }
+static GtkTextBuffer *details;
+static GtkTreeSelection *selection_rx;
+static char *describe(JsonObject *o,const char *name,const char *stamp,const char *x,const char *y){
+    GString *s=g_string_new(NULL);
+    g_string_append_printf(s,"%s  ·  №%lld\n%s",name,
+        (long long)json_object_get_int_member(o,"sequence_number"),stamp);
+    gint64 hz=json_object_get_int_member(o,"frequency");
+    if(hz)g_string_append_printf(s,"  ·  %.3f МГц",hz/1e6);
+    else g_string_append(s,"  ·  Запись");
+    g_string_append_printf(s,"\n%s\n\n",json_object_get_string_member(o,"serial_number"));
+    if(*x)g_string_append_printf(s,"Широта   %s\nДолгота  %s\n",x,y);
+    else if(json_object_has_member(o,"raw_i32_23")&&!json_object_has_member(o,"note")){
+        g_string_append_printf(s,"GPS v3: координаты не подтверждены\nПо разметке v2 (не для карты):\nШирота   %.8f\nДолгота  %.8f\n",
+            json_object_get_int_member(o,"raw_i32_27")/174533.0,json_object_get_int_member(o,"raw_i32_23")/174533.0);
+    }else g_string_append(s,"Нет достоверных координат\n");
+    g_string_append(s,"\nПОЛЯ ПАКЕТА\n");
+    g_autoptr(GList) keys=json_object_get_members(o);
+    for(GList *k=keys;k;k=k->next){
+        const char *key=k->data;
+        if(!strcmp(key,"frame_hex"))continue;
+        g_autofree char *value=json_to_string(json_object_get_member(o,key),FALSE);
+        g_string_append_printf(s,"%-17s %s\n",key,value);
+    }
+    const char *hex=json_object_get_string_member_with_default(o,"frame_hex","");
+    size_t n=strlen(hex)/2;
+    g_string_append_printf(s,"\nHEX  ·  %zu байт",n);
+    for(size_t i=0;i<n;i++){
+        if(i%8==0)g_string_append_printf(s,"\n%04zx  ",i);
+        g_string_append_printf(s,"%.2s ",hex+2*i);
+    }
+    return g_string_free(s,FALSE);
+}
 static void selected(GtkTreeSelection *selection,gpointer data){
     (void)data;
     GtkTreeIter it;GtkTreeModel *m;
-    if(!gtk_tree_selection_get_selected(selection,&m,&it))return;
-    g_autofree char *x=NULL,*y=NULL;
-    gtk_tree_model_get(m,&it,2,&x,3,&y,-1);
-    if(*x)locate(0,g_ascii_strtod(x,NULL),g_ascii_strtod(y,NULL));
+    if(!gtk_tree_selection_get_selected(selection,&m,&it)){
+        m=GTK_TREE_MODEL(rows);
+        if(!gtk_tree_model_get_iter_first(m,&it))return;
+    }
+    g_autofree char *x=NULL,*y=NULL,*text=NULL;
+    gtk_tree_model_get(m,&it,2,&x,3,&y,6,&text,-1);
+    gtk_text_buffer_set_text(details,text,-1);
+    have_rx=*x!=0;
+    if(have_rx){
+        rx_lat=g_ascii_strtod(x,NULL);rx_lon=g_ascii_strtod(y,NULL);locate(0,rx_lat,rx_lon);
+    }else webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(maps[0]),"if(typeof locate==='function')locate(null)",-1,NULL,NULL,NULL,NULL,NULL);
 }
 static void packet(const char *line){
     g_autoptr(JsonParser) parser=json_parser_new();
     if(!json_parser_load_from_data(parser,line,-1,NULL))return;
     JsonObject *o=json_node_get_object(json_parser_get_root(parser));
     if(!o||!json_object_get_boolean_member(o,"crc_valid"))return;
-    double x=json_object_get_double_member(o,"latitude"),y=json_object_get_double_member(o,"longitude");
+    gboolean coords=!json_object_has_member(o,"coordinates_valid")||json_object_get_boolean_member(o,"coordinates_valid");
+    double x=coords?json_object_get_double_member(o,"latitude"):0,y=coords?json_object_get_double_member(o,"longitude"):0;
     char xs[32]="",ys[32]="",freq[32],id[24];
-    if((x||y)&&fabs(x)<=90&&fabs(y)<=180){
-        rx_lat=x;rx_lon=y;have_rx=TRUE;locate(0,x,y);
+    if(coords&&(x||y)&&fabs(x)<=90&&fabs(y)<=180){
         snprintf(xs,sizeof(xs),"%.6f",x);snprintf(ys,sizeof(ys),"%.6f",y);
     }
-    snprintf(freq,sizeof(freq),"%g",json_object_get_int_member(o,"frequency")/1e6);
+    gint64 hz=json_object_get_int_member(o,"frequency");
+    if(hz)snprintf(freq,sizeof(freq),"%g",hz/1e6);else freq[0]=0;
     snprintf(id,sizeof(id),"%d",(int)json_object_get_int_member(o,"device_type"));
-    const char *name=json_object_get_string_member_with_default(models,id,"DJI");
+    const char *name=json_object_get_string_member_with_default(o,"note",json_object_get_string_member_with_default(models,id,"DJI"));
     const char *serial=json_object_get_string_member(o,"serial_number");
     g_autoptr(GDateTime) now=g_date_time_new_now_local();
     g_autofree char *stamp=g_date_time_format(now,"%F %T");
     GtkTreeIter it;
-    gtk_list_store_insert_with_values(rows,&it,0,0,stamp,1,name,2,xs,3,ys,4,freq,5,serial,-1);
+    g_autofree char *text=describe(o,name,stamp,xs,ys);
+    gtk_list_store_insert_with_values(rows,&it,0,0,stamp,1,name,2,xs,3,ys,4,freq,5,serial,6,text,-1);
+    if(!gtk_tree_selection_count_selected_rows(selection_rx))selected(selection_rx,NULL);
     if(++count>500&&gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(rows),&it,NULL,500))gtk_list_store_remove(rows,&it);
     FILE *f=fopen("receptions.csv","a");
     if(!f){TEXT(log_label,g_strerror(errno));return;}
@@ -156,13 +198,14 @@ static void launch(char **args,gboolean sending){
     g_child_watch_add_full(G_PRIORITY_DEFAULT_IDLE,pid,done,NULL,NULL);
 }
 static void receive(void){
+    char *hz=(char *)gtk_combo_box_get_active_id(GTK_COMBO_BOX(rx_freq));
     if(is_pluto()){
-        char *args[]={"./pluto","rx",(char *)gtk_entry_get_text(GTK_ENTRY(uri)),NULL};
+        char *args[]={"./pluto","rx",(char *)gtk_entry_get_text(GTK_ENTRY(uri)),hz,NULL};
         launch(args,FALSE);return;
     }
     char a[12],b[12];
     snprintf(a,sizeof(a),"%d",INTVAL(lna));snprintf(b,sizeof(b),"%d",INTVAL(vga));
-    char *args[]={"../native/droneid_rx","--sample-rate","15360000","--lna-gain",a,"--gain",b,"--frequency","2414500000",NULL};
+    char *args[]={"../native/droneid_rx","--sample-rate","15360000","--lna-gain",a,"--gain",b,"--frequency",hz,NULL};
     if(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(scan)))args[7]=NULL;
     launch(args,FALSE);
 }
@@ -260,22 +303,43 @@ int main(int argc,char **argv){
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs),rx,gtk_label_new("  Приём  /  RX  "));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs),send,gtk_label_new("  Передача  /  TEST TX  "));
     GtkWidget *line=bar(rx),*b=panel[0]=add(line,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
-    add(b,gtk_label_new("2414,5 МГц"),0);
+    rx_freq=add(b,gtk_combo_box_text_new(),0);
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rx_freq),"2414500000","2414,5 МГц");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(rx_freq),"2444500000","2444,5 МГц");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(rx_freq),0);
     hack_rx=add(b,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
     pluto_rx=add(b,gtk_label_new("AGC   ·   Приём блоками, возможны пропуски"),0);
     scan=add(hack_rx,gtk_check_button_new_with_label("Сканировать"),0);
     lna=spin(hack_rx,"LNA, дБ",0,40,8,24);vga=spin(hack_rx,"VGA, дБ",0,62,2,16);
     button(b,"Начать приём",G_CALLBACK(receive));stop[0]=button(line,"Остановить приём",G_CALLBACK(halt));
-    load_map(rx,0);
-    rows=gtk_list_store_new(6,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
+    GtkWidget *split=add(rx,gtk_paned_new(GTK_ORIENTATION_HORIZONTAL),1);
+    GtkWidget *left=gtk_box_new(GTK_ORIENTATION_VERTICAL,0),*right=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+    gtk_paned_pack1(GTK_PANED(split),left,TRUE,TRUE);
+    gtk_paned_pack2(GTK_PANED(split),right,FALSE,TRUE);
+    GtkWidget *header=bar(right);
+    add(header,gtk_label_new("Пакет"),1);
+    GtkWidget *latest=add(header,gtk_button_new_with_label("К последнему"),0);
+    GtkWidget *view=gtk_text_view_new(),*pane=add(right,gtk_scrolled_window_new(NULL,NULL),1);
+    gtk_widget_set_size_request(pane,350,-1);
+    gtk_container_add(GTK_CONTAINER(pane),view);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(view),FALSE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(view),TRUE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view),GTK_WRAP_WORD_CHAR);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view),12);
+    details=gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+    gtk_text_buffer_set_text(details,"Ожидание пакета с верной CRC…\nВыберите строку для просмотра.",-1);
+    load_map(left,0);
+    rows=gtk_list_store_new(7,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
     GtkWidget *table=gtk_tree_view_new_with_model(GTK_TREE_MODEL(rows));
     const char *labels[]={"Время","Модель","Широта","Долгота","МГц","Серийный номер"};
     for(int i=0;i<6;i++){
         GtkTreeViewColumn *c=gtk_tree_view_column_new_with_attributes(labels[i],gtk_cell_renderer_text_new(),"text",i,NULL);
         gtk_tree_view_column_set_expand(c,TRUE);gtk_tree_view_append_column(GTK_TREE_VIEW(table),c);
     }
-    g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(table)),"changed",G_CALLBACK(selected),NULL);
-    GtkWidget *scroll=add(rx,gtk_scrolled_window_new(NULL,NULL),0);
+    selection_rx=gtk_tree_view_get_selection(GTK_TREE_VIEW(table));
+    g_signal_connect(selection_rx,"changed",G_CALLBACK(selected),NULL);
+    g_signal_connect_swapped(latest,"clicked",G_CALLBACK(gtk_tree_selection_unselect_all),selection_rx);
+    GtkWidget *scroll=add(left,gtk_scrolled_window_new(NULL,NULL),0);
     gtk_widget_set_size_request(scroll,-1,175);gtk_container_add(GTK_CONTAINER(scroll),table);
     log_label=add(bar(rx),gtk_label_new("Нет пакетов   ·   receptions.csv"),0);
     line=bar(send);b=panel[1]=add(line,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
@@ -301,7 +365,7 @@ int main(int argc,char **argv){
     busy(FALSE);gtk_widget_show_all(win);
     g_signal_connect(radio,"changed",G_CALLBACK(radio_changed),NULL);radio_changed();
     if(argc==3&&!strcmp(argv[1],"--replay")){
-        char *args[]={"../native/droneid_rx","--input",argv[2],"--format","cs8","--sample-rate","15360000","--frequency","2414500000",NULL};
+        char *args[]={"../native/droneid_rx","--input",argv[2],"--format","cs8","--sample-rate","15360000",NULL};
         launch(args,FALSE);
     }
     gtk_main();return 0;

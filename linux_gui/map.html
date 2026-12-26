@@ -8,6 +8,11 @@ function report(p) { document.title = JSON.stringify(p); }
 function locate(p) {
   current=p;
   if (!map) return;
+  if (!p) {
+    if (pin) map.geoObjects.remove(pin);
+    pin=null;
+    return;
+  }
   if (!pin) {
     const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="${tx?'#c34416':'#006e81'}" stroke="white" stroke-width="2"/><g stroke="white" stroke-width="2" fill="none"><path d="M14 14L34 34M34 14L14 34"/><circle cx="14" cy="14" r="5"/><circle cx="34" cy="14" r="5"/><circle cx="14" cy="34" r="5"/><circle cx="34" cy="34" r="5"/></g><rect x="19" y="17" width="10" height="14" rx="4" fill="white"/></svg>`;
     pin=new ymaps.Placemark(p, {}, {draggable:tx,iconLayout:'default#image',iconImageHref:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(icon),iconImageSize:[48,48],iconImageOffset:[-24,-24]});
