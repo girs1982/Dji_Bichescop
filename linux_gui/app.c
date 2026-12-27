@@ -27,6 +27,24 @@ static JsonObject *models;
 static GPid pid;
 static gboolean tx,closing,setting,have_rx;
 static double rx_lat,rx_lon;
+static GtkWidget *gps_status,*preview;
+enum Position { NO_FIX, FIX, ESTIMATE };
+static enum Position rx_position;
+static enum Position position(JsonObject *o,double *x,double *y){
+    if(json_object_has_member(o,"note"))return NO_FIX;
+    enum Position kind=FIX;
+    if(json_object_has_member(o,"latitude")&&json_object_has_member(o,"longitude")&&
+       json_object_get_boolean_member_with_default(o,"coordinates_valid",
+           (json_object_get_int_member_with_default(o,"state_info",0x4000)&0x4000)!=0)){
+        *x=json_object_get_double_member(o,"latitude");*y=json_object_get_double_member(o,"longitude");
+    }else if(json_object_get_int_member_with_default(o,"version",0)==3&&
+             json_object_has_member(o,"raw_i32_27")&&json_object_has_member(o,"raw_i32_23")){
+        *x=json_object_get_int_member(o,"raw_i32_27")/174533.0;
+        *y=json_object_get_int_member(o,"raw_i32_23")/174533.0;
+        kind=ESTIMATE;
+    }else return NO_FIX;
+    return (*x||*y)&&fabs(*x)<=90&&fabs(*y)<=180?kind:NO_FIX;
+}
 static unsigned count,timer;
 static char *iq_path;
 #define VALUE(x) gtk_spin_button_get_value(GTK_SPIN_BUTTON(x))
@@ -35,7 +53,7 @@ static char *iq_path;
 
 static void locate(int n,double x,double y){
     char js[96];
-    snprintf(js,sizeof(js),"if(typeof locate==='function')locate([%.8f,%.8f])",x,y);
+    snprintf(js,sizeof(js),"if(typeof locate==='function')locate([%.8f,%.8f],%s)",x,y,!n&&rx_position==ESTIMATE?"true":"false");
     webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(maps[n]),js,-1,NULL,NULL,NULL,NULL,NULL);
 }
 static void move_pin(void){if(!setting)locate(1,VALUE(lat),VALUE(lon));}
@@ -68,7 +86,7 @@ static char *describe(JsonObject *o,const char *name,const char *stamp,const cha
     g_string_append_printf(s,"\n%s\n\n",json_object_get_string_member(o,"serial_number"));
     if(*x)g_string_append_printf(s,"Широта   %s\nДолгота  %s\n",x,y);
     else if(json_object_has_member(o,"raw_i32_23")&&!json_object_has_member(o,"note")){
-        g_string_append_printf(s,"GPS v3: координаты не подтверждены\nПо разметке v2 (не для карты):\nШирота   %.8f\nДолгота  %.8f\n",
+        g_string_append_printf(s,"GPS v3: координаты не подтверждены\nПо разметке v2, не для навигации:\nШирота   %.8f\nДолгота  %.8f\n",
             json_object_get_int_member(o,"raw_i32_27")/174533.0,json_object_get_int_member(o,"raw_i32_23")/174533.0);
     }else g_string_append(s,"Нет достоверных координат\n");
     g_string_append(s,"\nПОЛЯ ПАКЕТА\n");
@@ -95,23 +113,27 @@ static void selected(GtkTreeSelection *selection,gpointer data){
         m=GTK_TREE_MODEL(rows);
         if(!gtk_tree_model_get_iter_first(m,&it))return;
     }
-    g_autofree char *x=NULL,*y=NULL,*text=NULL;
-    gtk_tree_model_get(m,&it,2,&x,3,&y,6,&text,-1);
+    g_autofree char *text=NULL;
+    int kind;
+    gtk_tree_model_get(m,&it,6,&text,7,&kind,8,&rx_lat,9,&rx_lon,-1);
     gtk_text_buffer_set_text(details,text,-1);
-    have_rx=*x!=0;
-    if(have_rx){
-        rx_lat=g_ascii_strtod(x,NULL);rx_lon=g_ascii_strtod(y,NULL);locate(0,rx_lat,rx_lon);
-    }else webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(maps[0]),"if(typeof locate==='function')locate(null)",-1,NULL,NULL,NULL,NULL,NULL);
+    rx_position=kind;
+    have_rx=kind==FIX||(kind==ESTIMATE&&gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(preview)));
+    gtk_widget_set_sensitive(preview,kind==ESTIMATE);
+    gtk_widget_set_name(gps_status,kind==ESTIMATE?"warning":"gps");
+    TEXT(gps_status,kind==FIX?"GPS  ·  Координаты пакета":kind==ESTIMATE?"GPS v3  ·  Не подтверждено":"GPS  ·  Нет координат");
+    if(have_rx)locate(0,rx_lat,rx_lon);
+    else webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(maps[0]),"if(typeof locate==='function')locate(null)",-1,NULL,NULL,NULL,NULL,NULL);
 }
 static void packet(const char *line){
     g_autoptr(JsonParser) parser=json_parser_new();
     if(!json_parser_load_from_data(parser,line,-1,NULL))return;
     JsonObject *o=json_node_get_object(json_parser_get_root(parser));
     if(!o||!json_object_get_boolean_member(o,"crc_valid"))return;
-    gboolean coords=!json_object_has_member(o,"coordinates_valid")||json_object_get_boolean_member(o,"coordinates_valid");
-    double x=coords?json_object_get_double_member(o,"latitude"):0,y=coords?json_object_get_double_member(o,"longitude"):0;
+    double x=0,y=0;
+    enum Position kind=position(o,&x,&y);
     char xs[32]="",ys[32]="",freq[32],id[24];
-    if(coords&&(x||y)&&fabs(x)<=90&&fabs(y)<=180){
+    if(kind==FIX){
         snprintf(xs,sizeof(xs),"%.6f",x);snprintf(ys,sizeof(ys),"%.6f",y);
     }
     gint64 hz=json_object_get_int_member(o,"frequency");
@@ -123,7 +145,7 @@ static void packet(const char *line){
     g_autofree char *stamp=g_date_time_format(now,"%F %T");
     GtkTreeIter it;
     g_autofree char *text=describe(o,name,stamp,xs,ys);
-    gtk_list_store_insert_with_values(rows,&it,0,0,stamp,1,name,2,xs,3,ys,4,freq,5,serial,6,text,-1);
+    gtk_list_store_insert_with_values(rows,&it,0,0,stamp,1,name,2,xs,3,ys,4,freq,5,serial,6,text,7,kind,8,x,9,y,-1);
     if(!gtk_tree_selection_count_selected_rows(selection_rx))selected(selection_rx,NULL);
     if(++count>500&&gtk_tree_model_iter_nth_child(GTK_TREE_MODEL(rows),&it,NULL,500))gtk_list_store_remove(rows,&it);
     FILE *f=fopen("receptions.csv","a");
@@ -286,10 +308,29 @@ int main(int argc,char **argv){
     if(!json_parser_load_from_file(parser,"models.json",NULL))return 1;
     models=json_node_get_object(json_parser_get_root(parser));
     win=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(win),"Drone-ID  /  HackRF + PlutoSDR");
-    gtk_window_set_default_size(GTK_WINDOW(win),1100,780);
+    gtk_window_set_default_size(GTK_WINDOW(win),1240,800);
+    g_autoptr(GtkCssProvider) css=gtk_css_provider_new();
+    gtk_css_provider_load_from_data(css,
+        "window, notebook, notebook > stack {background:#edf2f7;color:#193049;}"
+        "#top {background:#11263d;color:#eef8ff;} #brand {font:bold 17px sans-serif;letter-spacing:2px;color:#67e8d1;}"
+        "notebook > header {background:white;border:0;} notebook tab {padding:8px 18px;color:#50657d;}"
+        "notebook tab:checked {color:#00695e;box-shadow:inset 0 -3px #008976;}"
+        "button,entry,spinbutton {border-radius:7px;} #start {background:#007c70;color:white;border:0;text-shadow:none;font-weight:bold;}"
+        "#start:hover {background:#00695e;} #start:disabled {background:#627d85;}"
+        "#inspector, #inspector text {background:#152c43;color:#daeaf7;} #inspector label {color:#e2eef9;}"
+        "#inspector button label {color:#16334a;} #inspector button {background:#d6e8f4;text-shadow:none;}"
+        "#inspector text selection {background:#087d76;color:white;} #gps {color:#006f62;font-weight:bold;}"
+        "#warning {color:#984400;font-weight:bold;} treeview {background:white;color:#1c344b;}"
+        "treeview:selected {background:#c9f1ea;color:#004e46;} treeview header button {background:#dfe9f1;color:#334c64;text-shadow:none;}"
+        "#footer {background:#11263d;color:#c0d8e9;}",-1,NULL);
+    gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(win),GTK_STYLE_PROVIDER(css),GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_signal_connect(win,"delete-event",G_CALLBACK(close_window),NULL);
     GtkWidget *layout=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);gtk_container_add(GTK_CONTAINER(win),layout);
-    radio_bar=bar(layout);
+    GtkWidget *top=bar(layout);gtk_widget_set_name(top,"top");
+    GtkWidget *brand=add(top,gtk_label_new("DRONE-ID"),1);
+    gtk_widget_set_name(brand,"brand");gtk_label_set_xalign(GTK_LABEL(brand),0);
+    add(top,gtk_label_new("15,36 MS/s     │ "),0);
+    radio_bar=add(top,gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8),0);
     add(radio_bar,gtk_label_new("SDR"),0);
     radio=add(radio_bar,gtk_combo_box_text_new(),0);
     gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(radio),"HackRF");
@@ -311,13 +352,14 @@ int main(int argc,char **argv){
     pluto_rx=add(b,gtk_label_new("AGC   ·   Приём блоками, возможны пропуски"),0);
     scan=add(hack_rx,gtk_check_button_new_with_label("Сканировать"),0);
     lna=spin(hack_rx,"LNA, дБ",0,40,8,24);vga=spin(hack_rx,"VGA, дБ",0,62,2,16);
-    button(b,"Начать приём",G_CALLBACK(receive));stop[0]=button(line,"Остановить приём",G_CALLBACK(halt));
+    gtk_widget_set_name(button(b,"Начать приём",G_CALLBACK(receive)),"start");stop[0]=button(line,"Остановить приём",G_CALLBACK(halt));
     GtkWidget *split=add(rx,gtk_paned_new(GTK_ORIENTATION_HORIZONTAL),1);
     GtkWidget *left=gtk_box_new(GTK_ORIENTATION_VERTICAL,0),*right=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
     gtk_paned_pack1(GTK_PANED(split),left,TRUE,TRUE);
     gtk_paned_pack2(GTK_PANED(split),right,FALSE,TRUE);
+    gtk_widget_set_name(right,"inspector");
     GtkWidget *header=bar(right);
-    add(header,gtk_label_new("Пакет"),1);
+    gtk_label_set_xalign(GTK_LABEL(add(header,gtk_label_new("ДАННЫЕ ПАКЕТА"),1)),0);
     GtkWidget *latest=add(header,gtk_button_new_with_label("К последнему"),0);
     GtkWidget *view=gtk_text_view_new(),*pane=add(right,gtk_scrolled_window_new(NULL,NULL),1);
     gtk_widget_set_size_request(pane,350,-1);
@@ -326,10 +368,19 @@ int main(int argc,char **argv){
     gtk_text_view_set_monospace(GTK_TEXT_VIEW(view),TRUE);
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view),GTK_WRAP_WORD_CHAR);
     gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view),12);
+    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view),12);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view),10);
+    gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(view),3);
     details=gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
     gtk_text_buffer_set_text(details,"Ожидание пакета с верной CRC…\nВыберите строку для просмотра.",-1);
+    GtkWidget *mapbar=bar(left);
+    gps_status=add(mapbar,gtk_label_new("GPS  ·  Ожидание пакета"),1);
+    gtk_label_set_xalign(GTK_LABEL(gps_status),0);
+    preview=add(mapbar,gtk_check_button_new_with_label("Показать оценку v3"),0);
+    gtk_widget_set_sensitive(preview,FALSE);
+    gtk_widget_set_tooltip_text(preview,"Поля v3 по разметке v2. Это не подтверждённая позиция дрона.");
     load_map(left,0);
-    rows=gtk_list_store_new(7,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING);
+    rows=gtk_list_store_new(10,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_INT,G_TYPE_DOUBLE,G_TYPE_DOUBLE);
     GtkWidget *table=gtk_tree_view_new_with_model(GTK_TREE_MODEL(rows));
     const char *labels[]={"Время","Модель","Широта","Долгота","МГц","Серийный номер"};
     for(int i=0;i<6;i++){
@@ -338,6 +389,7 @@ int main(int argc,char **argv){
     }
     selection_rx=gtk_tree_view_get_selection(GTK_TREE_VIEW(table));
     g_signal_connect(selection_rx,"changed",G_CALLBACK(selected),NULL);
+    g_signal_connect_swapped(preview,"toggled",G_CALLBACK(selected),selection_rx);
     g_signal_connect_swapped(latest,"clicked",G_CALLBACK(gtk_tree_selection_unselect_all),selection_rx);
     GtkWidget *scroll=add(left,gtk_scrolled_window_new(NULL,NULL),0);
     gtk_widget_set_size_request(scroll,-1,175);gtk_container_add(GTK_CONTAINER(scroll),table);
@@ -360,7 +412,8 @@ int main(int argc,char **argv){
     g_signal_connect(lat,"value-changed",G_CALLBACK(move_pin),NULL);g_signal_connect(lon,"value-changed",G_CALLBACK(move_pin),NULL);
     load_map(send,1);
     add(bar(send),gtk_label_new("Синтетический TEST   ·   2414,5 МГц   ·   Только в закрытом экранированном боксе"),1);
-    status=add(bar(layout),gtk_label_new("Готово   ·   15,36 MS/s"),1);
+    GtkWidget *footer=bar(layout);gtk_widget_set_name(footer,"footer");
+    status=add(footer,gtk_label_new("Готово к приёму"),1);
     gtk_label_set_xalign(GTK_LABEL(status),0);gtk_label_set_ellipsize(GTK_LABEL(status),PANGO_ELLIPSIZE_END);
     busy(FALSE);gtk_widget_show_all(win);
     g_signal_connect(radio,"changed",G_CALLBACK(radio_changed),NULL);radio_changed();

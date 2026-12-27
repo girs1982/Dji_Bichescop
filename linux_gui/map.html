@@ -1,17 +1,25 @@
 <!doctype html><meta charset="utf-8">
 <style>html,body,#map{height:100%;margin:0;background:#e8eef4;font:16px sans-serif}#note{position:absolute;left:15%;top:40%;color:#335} </style>
 <div id="map"><span id="note">Загрузка Яндекс Карт…</span></div>
+<div id="warning" hidden style="position:absolute;bottom:32px;left:50%;transform:translateX(-50%);background:#713800;color:white;padding:8px 14px;border-radius:8px;font-size:14px;white-space:nowrap;pointer-events:none">Оценка v3 по разметке v2 · Не для навигации</div>
 <script>
 const tx = TX_MODE;
-let map, pin, current;
+let map, pin, current, estimated=false;
 function report(p) { document.title = JSON.stringify(p); }
-function locate(p) {
+function locate(p, estimate=false) {
   current=p;
+  if(pin && estimated!==estimate){map.geoObjects.remove(pin);pin=null;}
+  estimated=estimate;
+  document.getElementById('warning').hidden=!estimate;
   if (!map) return;
   if (!p) {
     if (pin) map.geoObjects.remove(pin);
     pin=null;
     return;
+  }
+  if (!pin && estimated) {
+    pin=new ymaps.Placemark(p,{iconContent:'?',hintContent:'Неподтверждённая оценка v3'},{preset:'islands#orangeCircleIcon'});
+    map.geoObjects.add(pin);
   }
   if (!pin) {
     const icon = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="${tx?'#c34416':'#006e81'}" stroke="white" stroke-width="2"/><g stroke="white" stroke-width="2" fill="none"><path d="M14 14L34 34M34 14L14 34"/><circle cx="14" cy="14" r="5"/><circle cx="34" cy="14" r="5"/><circle cx="14" cy="34" r="5"/><circle cx="34" cy="34" r="5"/></g><rect x="19" y="17" width="10" height="14" rx="4" fill="white"/></svg>`;
@@ -28,7 +36,7 @@ function init(){ymaps.ready(()=>{
   const el=document.getElementById('map');el.textContent='';
   map=new ymaps.Map(el,{center:[55.7558,37.6173],zoom:10,controls:['zoomControl','typeSelector','fullscreenControl']});
   if(tx) map.events.add('click',e=>report(e.get('coords')));
-  if(current) locate(current);
+  if(current) locate(current,estimated);
   document.title='ready';
 });}
 </script>

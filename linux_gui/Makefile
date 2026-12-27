@@ -13,6 +13,8 @@ pluto: pluto.c tx_time.c ../native/dsp.c ../native/droneid.h $(TURBO)
 	$(CC) $(CFLAGS) $(TFLAGS) pluto.c tx_time.c ../native/dsp.c $(TURBO) -o $@ -lad9361 -liio -lfftw3f -lm
 
 test: all
+	$(CC) $(CFLAGS) test_position.c generate.c tx_time.c -o test_position $(shell pkg-config --cflags --libs $(PKGS)) -lfftw3f -lm
+	./test_position
 	$(CC) $(CFLAGS) test_tx_time.c tx_time.c -o test_tx_time
 	./test_tx_time
 	$(CC) $(CFLAGS) test_gui.c generate.c -o test_gui -lfftw3f -lm
