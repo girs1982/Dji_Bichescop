@@ -4,6 +4,66 @@
 <div id="warning" hidden style="position:absolute;bottom:32px;left:50%;transform:translateX(-50%);background:#713800;color:white;padding:8px 14px;border-radius:8px;font-size:14px;white-space:nowrap;pointer-events:none">Оценка v3 по разметке v2 · Не для навигации</div>
 <script>
 const tx = TX_MODE;
+const points=new Map();let focusId=0,showEst=false;
+function clearRX(){
+  if(tx)return;
+  for(const r of points.values())if(r.mark)map.geoObjects.remove(r.mark);
+  points.clear();focusId=0;showEst=false;
+  document.getElementById('warning').hidden=true;
+}
+function arrange(){
+  if(!points.size)return;
+  const used=new Map(), gap=34, projection=map.options.get('projection');
+  function reserve(x,y){
+    const col=Math.round(x/gap),row=Math.round(y/gap);
+    for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){
+      const bucket=used.get((col+i)+':'+(row+j));
+      if(bucket?.some(([px,py])=>(x-px)**2+(y-py)**2<gap*gap))return false;
+    }
+    const key=col+':'+row;
+    if(!used.has(key))used.set(key,[]);
+    used.get(key).push([x,y]);
+    return true;
+  }
+  for(const r of points.values()){
+    if(!r.mark)continue;
+    const [x,y]=projection.toGlobalPixels(r.pos,map.getZoom())??[];
+    if(!Number.isFinite(x)||!Number.isFinite(y))continue;
+    let dx=0,dy=0;
+    for(let i=1;i<=16*points.size;i++){
+      if(reserve(x+dx,y+dy)){
+        r.mark.options.set('iconImageOffset',[dx-16,dy-16]);
+        break;
+      }
+      const angle=i*2.39996,radius=23*Math.sqrt(i+1);
+      dx=Math.round(radius*Math.cos(angle));dy=Math.round(radius*Math.sin(angle));
+    }
+  }
+}
+function historyRX(rows,id,allow){
+  if(tx||!map)return;
+  function display(r){
+    if(!r?.pos)return;
+    if(r.est&&!allow){if(r.mark)map.geoObjects.remove(r.mark);r.mark=null;return;}
+    const active=r.n===id,color=r.est?'#cf6500':active?'#ce3030':'#075fac';
+    const size=Math.min(16,Math.floor(39/String(r.n).length));
+    const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15" fill="${color}" stroke="white" stroke-width="2"/><text x="16" y="${16+size*.35}" fill="white" text-anchor="middle" font-family="Arial" font-weight="bold" font-size="${size}">${r.n}</text></svg>`;
+    const href='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+    if(!r.mark){
+      const time=r.time.replace(/[^0-9:. T-]/g,'');
+      r.mark=new ymaps.Placemark(r.pos,{hintContent:'№'+r.n+' · '+time+(r.est?' · Оценка v3':'')},{iconLayout:'default#image',iconImageHref:href,iconImageSize:[32,32],iconImageOffset:[-16,-16]});
+      r.mark.events.add('click',()=>window.chrome?.webview?.postMessage({record:r.n}));map.geoObjects.add(r.mark);
+    }
+    r.mark.options.set('iconImageHref',href);r.mark.options.set('zIndex',active?1000000:r.n);
+  }
+  for(const [n,time,pos,est] of rows){if(!points.has(n)){const r={n,time,pos,est};points.set(n,r);display(r);}}
+  if(showEst!==allow)for(const r of points.values())if(r.est)display(r);
+  display(points.get(focusId));const r=points.get(id);display(r);
+  if(rows.length||showEst!==allow)arrange();
+  if(r?.mark&&(id!==focusId||allow!==showEst))map.setCenter(r.pos);
+  focusId=id;showEst=allow;
+  document.getElementById('warning').hidden=!(allow&&r?.est);
+}
 let map, pin, current, estimated=false;
 function report(p) { document.title = JSON.stringify(p); }
 function locate(p, estimate=false) {
@@ -28,7 +88,10 @@ function locate(p, estimate=false) {
     if (tx) pin.events.add('dragend',()=>report(pin.geometry.getCoordinates()));
   }
   pin.geometry.setCoordinates(p);
-  map.setCenter(p,Math.max(map.getZoom(),13));
+  map.setCenter(p);
+}
+function applyZoom(z) {
+  if(map && Number.isFinite(z) && map.getZoom()!==z) map.setZoom(z,{duration:0});
 }
 function fail(){if(!map) document.getElementById('map').textContent='Яндекс Карты недоступны. Проверьте сеть и ключ JS API.';}
 setTimeout(fail,15000);
@@ -36,6 +99,10 @@ function init(){ymaps.ready(()=>{
   const el=document.getElementById('map');el.textContent='';
   map=new ymaps.Map(el,{center:[55.7558,37.6173],zoom:10,controls:['zoomControl','typeSelector','fullscreenControl']});
   if(tx) map.events.add('click',e=>report(e.get('coords')));
+  map.events.add('boundschange',e=>{
+    const z=e.get('newZoom');
+    if(Number.isFinite(z) && z!==e.get('oldZoom')) { if(!tx)arrange(); window.chrome?.webview?.postMessage(z); }
+  });
   if(current) locate(current,estimated);
   document.title='ready';
 });}

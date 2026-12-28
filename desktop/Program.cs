@@ -65,6 +65,14 @@ static class Program
 }
 record Packet(string[] Row, double? Lat, double? Lon, bool Est, string Detail)
 {
+    public int Number { get; set; }
+    public static Packet FromCsv(string[] row)
+    {
+        double? lat=null, lon=null;
+        if(double.TryParse(row[2],out var x) && double.TryParse(row[3],out var y) && Math.Abs(x)<=90 && Math.Abs(y)<=180 && (x!=0||y!=0)){lat=x;lon=y;}
+        var detail=$"{row[1]} · {row[0]}\r\n\r\nСерийный №: {row[5]}\r\nМГц: {row[4]}\r\n"+(lat==null?"Нет координат":$"GPS: {lat}, {lon}")+"\r\n\r\nИз журнала CSV. HEX не сохранён.";
+        return new(row,lat,lon,false,detail);
+    }
     public static Packet Read(string line)
     {
         if (!line.StartsWith('{')) return null;

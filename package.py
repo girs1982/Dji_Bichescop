@@ -12,4 +12,4 @@ with zipfile.ZipFile('desktop/payload.zip','w',zipfile.ZIP_DEFLATED) as z:
  for name in ['map.html','models.json']:z.write('linux_gui/'+name,name)
  z.write('LICENSE');z.write('native/third_party/turbofec/COPYING','TurboFEC.txt');z.write('E:/BichUI/ad/LICENSE','ad9361.txt')
 subprocess.run(['dotnet','publish','desktop','-c','Release','-r','win-x64','--self-contained','true','-o','E:/BichUI/publish'],check=True)
-shutil.copy2('E:/BichUI/publish/Bichescope.exe','../Bichescope.exe')
+shutil.copy2('E:/BichUI/publish/Bichescope.exe',os.environ.get('BICH_OUTPUT','../Bichescope.exe'))

@@ -35,8 +35,8 @@ class MainWindow : Form
         var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1180, SplitterDistance = 755, SplitterWidth = 6 };
         var left = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, Height = 640, SplitterDistance = 395, SplitterWidth = 6 };
         left.Panel1.Controls.Add(rx); left.Panel2.Controls.Add(list); split.Panel1.Controls.Add(left); split.Panel2.Controls.Add(detail);
-        r.Controls.Add(split); r.Controls.Add(Bar(B("К последнему", () => { list.SelectedItems.Clear(); ShowPacket(selected = null); }), forecast, gps, count)); r.Controls.Add(options);
-        foreach (var (s, w) in new[] { ("Дата и время", 162), ("Модель", 126), ("Широта", 108), ("Долгота", 110), ("МГц", 85), ("Серийный №", 175) }) list.Columns.Add(s, w);
+        r.Controls.Add(split); r.Controls.Add(Bar(B("К последнему", () => { list.SelectedItems.Clear(); ShowPacket(selected = null); }), B("Стереть принятые", ConfirmClear, true), forecast, gps, count)); r.Controls.Add(options);
+        foreach (var (s, w) in new[] { ("№", 58), ("Дата и время", 162), ("Модель", 126), ("Широта", 108), ("Долгота", 110), ("МГц", 85), ("Серийный №", 175) }) list.Columns.Add(s, w);
         list.SelectedIndexChanged += (_, _) => { if (list.SelectedItems.Count > 0) ShowPacket(selected = (Packet)list.SelectedItems[0].Tag); }; forecast.CheckedChanged += (_, _) => ShowPacket(selected);
         model.Width = 193; model.DataSource = Models.ToArray(); model.DisplayMember = "Value"; model.ValueMember = "Key";
         forever.CheckedChanged += (_, _) => seconds.Enabled = !forever.Checked;
@@ -46,7 +46,19 @@ class MainWindow : Form
         t.Controls.Add(tx); t.Controls.Add(coords); t.Controls.Add(controls); settings = [devices, options, controls, coords];
         status.AutoSize = false; status.Height = 36; status.Dock = DockStyle.Bottom; status.Padding = new(10, 6, 0, 0); status.AutoEllipsis = true;
         Controls.Add(tabs); Controls.Add(top); Controls.Add(status);
+        try {
+            if (File.Exists(zoomPath) && double.TryParse(File.ReadAllText(zoomPath), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var saved) && saved is >= 0 and <= 23) lastZoom = saved;
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = "Не удалось прочитать масштаб: " + ex.Message; }
+        tabs.SelectedIndexChanged += (_, _) => RestoreZoom(tabs.SelectedIndex == 0 ? rx : tx);
         FormClosing += (_, e) => { if (active != null) { e.Cancel = true; quitting = true; Stop(); } };
+    }
+    double? lastZoom;
+    readonly string zoomPath = Path.Combine(Cache, "zoom.txt");
+    async void RestoreZoom(WebView2 view)
+    {
+        if (lastZoom is not double zoom || view.CoreWebView2 == null) return;
+        try { await view.ExecuteScriptAsync($"window.applyZoom?.({JsonSerializer.Serialize(zoom)})"); }
+        catch (InvalidOperationException) { }
     }
     async Task Map(WebView2 w, bool send)
     {
@@ -54,9 +66,22 @@ class MainWindow : Form
         {
             var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Cache, "WebView")); await w.EnsureCoreWebView2Async(env);
             w.CoreWebView2.NewWindowRequested += (_, e) => e.Handled = true;
+            w.CoreWebView2.WebMessageReceived += (_, e) => {
+                if(!send && e.WebMessageAsJson.StartsWith('{')) {
+                    using var data=JsonDocument.Parse(e.WebMessageAsJson);
+                    if(data.RootElement.TryGetProperty("record",out var field) && field.ValueKind==JsonValueKind.Number && field.TryGetInt32(out int n) && n>0 && n<=total){
+                        var item=list.Items[total-n];list.SelectedItems.Clear();item.Selected=true;item.EnsureVisible();
+                    }
+                    return;
+                }
+                if (!w.Visible || !double.TryParse(e.WebMessageAsJson, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var z) || !(z is >= 0 and <= 23) || z == lastZoom) return;
+                lastZoom = z;
+                try { File.WriteAllText(zoomPath, JsonSerializer.Serialize(z)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { status.Text = "Не удалось сохранить масштаб: " + ex.Message; }
+            };
             w.CoreWebView2.DocumentTitleChanged += (_, _) =>
             {
-                var s = w.CoreWebView2.DocumentTitle; if (s == "ready") { if (send) MoveTx(); else ShowPacket(selected); }
+                var s = w.CoreWebView2.DocumentTitle; if (s == "ready") { if (send) MoveTx(); else { ready=true; sent=0; ShowPacket(selected); } RestoreZoom(w); }
                 else if (send && active == null && s.StartsWith('[')) try { var p = JsonSerializer.Deserialize<decimal[]>(s); if (p.Length == 2 && Math.Abs(p[0]) <= 90 && Math.Abs(p[1]) <= 180) { updating = true; lat.Value = p[0]; lon.Value = p[1]; updating = false; MoveTx(); } } catch (JsonException) { }
             };
             w.NavigateToString(File.ReadAllText(Path.Combine(Dir, "map.html")).Replace("TX_MODE", send ? "true" : "false").Replace("MAP_KEY", Uri.EscapeDataString(Environment.GetEnvironmentVariable("YANDEX_MAPS_API_KEY") ?? "")));
@@ -65,10 +90,73 @@ class MainWindow : Form
     }
     async void Pin(WebView2 w, object p, bool estimate = false) { try { if (w.CoreWebView2 != null) await w.ExecuteScriptAsync($"window.locate?.({JsonSerializer.Serialize(p)},{(estimate ? "true" : "false")})"); } catch (InvalidOperationException) { } }
     void MoveTx() { if (!updating) Pin(tx, new[] { lat.Value, lon.Value }); }
-    void ShowPacket(Packet p) { p ??= last; if (p == null) return; detail.Text = p.Detail; gps.Text = p.Est ? "GPS v3  ·  не подтверждено" : p.Lat != null ? "GPS  ·  координаты пакета" : "Нет GPS"; Pin(rx, p.Lat != null && (!p.Est || forecast.Checked) ? new[] { p.Lat, p.Lon } : null, p.Est && forecast.Checked); }
+    readonly List<Packet> history = new();
+    int sent;
+    bool ready;
+    void Append(Packet p)
+    {
+        last=p; p.Number=++total; history.Add(p);
+        list.Items.Insert(0,new ListViewItem([p.Number.ToString(),..p.Row]){Tag=p});
+        count.Text=$"Принято: {total}";
+    }
+    async void ConfirmClear()
+    {
+        if(total==0){status.Text="Нет принятых записей";return;}
+        if(MessageBox.Show(this,"Удалить все принятые записи, включая журнал receptions.csv?\nМетки исчезнут с карты. Нумерация начнётся с 1.\nОтменить удаление нельзя.","Стереть принятые",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        try { await ClearJournal(Path.Combine(Home,"receptions.csv")); status.Text="Принятые записи удалены"; }
+        catch(Exception ex){MessageBox.Show(this,ex.Message,"Ошибка очистки");}
+    }
+    async Task ClearJournal(string path)
+    {
+        File.Delete(path);
+        history.Clear();selected=last=null;sent=total=0;list.Items.Clear();
+        detail.Clear();gps.Text="Нет GPS";count.Text="Принято: 0";
+        if(ready&&rx.CoreWebView2!=null)await rx.ExecuteScriptAsync("window.clearRX?.()");
+    }
+    void LoadJournal()
+    {
+        var path=Path.Combine(Home,"receptions.csv"); if(!File.Exists(path))return;
+        list.BeginUpdate();
+        try {
+            using var f=new Microsoft.VisualBasic.FileIO.TextFieldParser(path,System.Text.Encoding.UTF8,true);
+            f.SetDelimiters(","); f.HasFieldsEnclosedInQuotes=true;
+            while(!f.EndOfData){
+                try {var row=f.ReadFields();if(row?.Length==6 && DateTime.TryParse(row[0],out _))Append(Packet.FromCsv(row));}
+                catch(Microsoft.VisualBasic.FileIO.MalformedLineException){continue;}
+            }
+        } catch(Exception e) when(e is IOException or UnauthorizedAccessException){count.Text="Ошибка чтения CSV: "+e.Message;}
+        finally { list.EndUpdate(); }
+        ShowPacket(null);
+    }
+    void ShowPacket(Packet p)
+    {
+        p??=last; if(p==null)return;
+        detail.Text=$"№{p.Number}  ·  {p.Detail}";
+        gps.Text=p.Est?"GPS v3  ·  не подтверждено":p.Lat!=null?"GPS  ·  координаты пакета":"Нет GPS";
+        UpdateMap(p.Number);
+    }
+    async void UpdateMap(int id)
+    {
+        if(!ready||rx.CoreWebView2==null)return;
+        var rows=history.Skip(sent).Select(p=>new object[]{p.Number,p.Row[0],p.Lat!=null?new[]{p.Lat,p.Lon}:null,p.Est}).ToArray();
+        sent=history.Count;
+        try {await rx.ExecuteScriptAsync($"historyRX({JsonSerializer.Serialize(rows)},{id},{JsonSerializer.Serialize(forecast.Checked)})");}
+        catch(InvalidOperationException){sent=0;}
+    }
     public async Task Startup(string[] a)
     {
+        LoadJournal();
         _ = Map(rx, false); _ = Map(tx, true);
+        if(a.Contains("--history-test")){
+            await Task.Delay(8000);
+            var data=await rx.ExecuteScriptAsync("[points.size,map.geoObjects.getLength(),focusId,Array.from(points.values()).filter(r=>r.mark).map(r=>decodeURIComponent(r.mark.options.get('iconImageHref')).includes('>'+r.n+'</text>'))]");
+            await rx.ExecuteScriptAsync("Array.from(points.values()).find(r=>r.mark)?.mark.events.fire('click')");await Task.Delay(500);
+            var before=$"{total} {data} selected={selected?.Number}";
+            var testPath=Path.Combine(Home,Guid.NewGuid()+".test.csv");
+            File.WriteAllText(testPath,"test");await ClearJournal(testPath);
+            var after=await rx.ExecuteScriptAsync("[points.size,map.geoObjects.getLength()]");
+            File.WriteAllText(Path.Combine(Home,"history-test.log"),$"{before} cleared={after} rows={list.Items.Count} csv={File.Exists(testPath)}");Close();return;
+        }
         if (a.Length == 2 && a[0] == "--replay") { await Run(FileRX(a[1])); return; }
         if (a.Contains("--smoke")) { await Task.Delay(8000); File.WriteAllText(Path.Combine(Home, "smoke.log"), $"{Width} {rx.Width}x{rx.Height} WebView2={rx.CoreWebView2 != null} TX={tx.CoreWebView2 != null} map={rx.CoreWebView2?.DocumentTitle} model={model.SelectedValue} stop={stop.Bounds} top={stop.Parent.Width}"); Close(); return; }
         await Drivers();
@@ -112,7 +200,7 @@ class MainWindow : Form
             while (await reader.ReadLineAsync() is string line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                try { if (Packet.Read(line) is Packet packet) { last = packet; list.Items.Insert(0, new ListViewItem(packet.Row) { Tag = packet }); if (list.Items.Count > 500) list.Items.RemoveAt(500); if (selected == null) ShowPacket(packet); count.Text = $"Принято: {++total}"; packet.Save(); } else { info = line; status.Text = line; } }
+                try { if (Packet.Read(line) is Packet packet) { Append(packet); if (selected == null) ShowPacket(packet); else UpdateMap(selected.Number); packet.Save(); } else { info = line; status.Text = line; } }
                 catch (Exception e) { failed = true; count.Text = "Ошибка: " + e.Message; }
             }
         }
