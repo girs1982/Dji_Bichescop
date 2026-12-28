@@ -6,3 +6,9 @@
 .env*
 *.cs8
 *.iq
+/bin/
+/desktop/bin/
+/desktop/obj/
+/desktop/payload.zip
+*.log
+__pycache__/

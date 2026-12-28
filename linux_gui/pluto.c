@@ -1,5 +1,9 @@
 // libiio 0.x: analogdevicesinc/libiio v0.26 examples/ad9361-iiostream.c
 #define _POSIX_C_SOURCE 200809L
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include <ad9361.h>
 #include <iio.h>
 #include <errno.h>
@@ -70,7 +74,13 @@ int main(int argc,char **argv){
         size_t bytes=fread(burst,1,sizeof burst,f);fclose(f);
         if(bytes!=sizeof burst){fputs("Incomplete IQ\n",stderr);return 1;}
     }
+#ifdef _WIN32
+    setvbuf(stdout,NULL,_IONBF,0);
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);DWORD available;
+    if(tx&&!PeekNamedPipe(input,NULL,0,NULL,&available,NULL))return 2;
+#else
     setvbuf(stdout,NULL,_IOLBF,0);
+#endif
     signal(SIGINT,stop);signal(SIGTERM,stop);
     struct iio_context *ctx=connect_pluto(argv[2]);
     if(!ctx){fputs("PlutoSDR не найден. Проверьте USB или IIO URI.\n",stderr);return 1;}
@@ -105,6 +115,9 @@ int main(int argc,char **argv){
     double start=now(),report=start;
     unsigned long long samples=0;
     while(!stopped){
+#ifdef _WIN32
+        if(GetFileType(input)==FILE_TYPE_PIPE && !PeekNamedPipe(input,NULL,0,NULL,&available,NULL))break;
+#endif
         if(!tx){
             int bytes=iio_buffer_refill(buf);
             if(stopped)break;

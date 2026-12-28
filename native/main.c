@@ -13,6 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #define QUEUE_BLOCKS 16
 #define BLOCK_BYTES 262144
@@ -273,7 +279,14 @@ static int live(struct options *o) {
     int locked = 0;
     pthread_mutex_lock(&r.mutex); r.accepting = 1; pthread_mutex_unlock(&r.mutex);
     status = 0;
+#ifdef _WIN32
+    HANDLE parent_pipe = getenv("BICH_PIPE_STOP") ? GetStdHandle(STD_INPUT_HANDLE) : NULL;
+#endif
     while (!interrupted && (!o->seconds || now() - started < o->seconds)) {
+#ifdef _WIN32
+        DWORD available;
+        if (parent_pipe && !PeekNamedPipe(parent_pipe,NULL,0,NULL,&available,NULL)) break;
+#endif
         double t = now();
         pthread_mutex_lock(&r.mutex);
         int failed = r.failed;
@@ -325,12 +338,27 @@ done:
     return status;
 }
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    /* UCRT lacks line buffering; deliver JSON immediately even over a pipe. */
+    setvbuf(stdout, NULL, _IONBF, 0);
+#else
     setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
     struct options o;
     int result = parse_options(argc, argv, &o);
     if (result) { if (result < 0) usage(stderr); return result < 0 ? 2 : 0; }
+#ifdef _WIN32
+    /* Ctrl-Z and CRLF are ordinary bytes in interleaved IQ. */
+    if (o.input && !strcmp(o.input, "-") && _setmode(_fileno(stdin), _O_BINARY) == -1) {
+        perror("binary stdin"); return 1;
+    }
+    signal(SIGINT, on_signal);
+    signal(SIGBREAK, on_signal);
+    signal(SIGTERM, on_signal);
+#else
     struct sigaction action = {.sa_handler = on_signal};
     sigemptyset(&action.sa_mask);
     sigaction(SIGINT, &action, NULL); sigaction(SIGTERM, &action, NULL);
+#endif
     return o.input ? offline(&o) : live(&o);
 }

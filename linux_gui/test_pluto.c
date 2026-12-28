@@ -4,7 +4,14 @@
 #include "../native/droneid.h"
 int pluto_decode(droneid_decoder *,const int16_t *,size_t);
 void pluto_pack(int16_t *,const int8_t *,size_t);
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 int main(void){
+#ifdef _WIN32
+    _setmode(_fileno(stdin),_O_BINARY);
+#endif
     int8_t raw[65536];int16_t iq[65536];
     assert(fread(raw,1,sizeof raw,stdin)==sizeof raw);
     pluto_pack(iq,raw,32768);
